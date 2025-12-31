@@ -7,6 +7,8 @@ pub struct VM {
     program: Vec<u8>, //vector of bytes
     remainder: u32,
     equal_flag: bool, //flag to check if two values are equal
+    heap: Vec<i32>, //heap memory storage
+    heap_ptr: usize, //next free heap address
 }
 
 impl VM {
@@ -17,6 +19,8 @@ impl VM {
             pc: 0,
             remainder: 0,
             equal_flag: false,
+            heap: vec![],
+            heap_ptr: 0,
         }
     }
     fn decode_opcode(&mut self) -> Opcode {
@@ -132,6 +136,56 @@ impl VM {
                 self.equal_flag = v1 <= v2;
                 self.next8bits();
             }
+            Opcode::ALLOC => {
+                let size_reg = self.next8bits() as usize;
+                let result_reg = self.next8bits() as usize;
+                let size = self.registers[size_reg] as usize;
+
+                // Store the current heap pointer (allocation address)
+                let addr = self.heap_ptr;
+
+                // Allocate space on the heap
+                for _ in 0..size {
+                    self.heap.push(0);
+                }
+
+                // Update heap pointer
+                self.heap_ptr += size;
+
+                // Return the allocation address in the result register
+                self.registers[result_reg] = addr as i32;
+
+                self.next8bits(); // padding
+            }
+            Opcode::STORE => {
+                let addr_reg = self.next8bits() as usize;
+                let value_reg = self.next8bits() as usize;
+                let addr = self.registers[addr_reg] as usize;
+                let value = self.registers[value_reg];
+
+                // Bounds check
+                if addr >= self.heap.len() {
+                    println!("Error: Heap access out of bounds");
+                    return false;
+                }
+
+                self.heap[addr] = value;
+                self.next8bits(); // padding
+            }
+            Opcode::LOADMEM => {
+                let addr_reg = self.next8bits() as usize;
+                let dest_reg = self.next8bits() as usize;
+                let addr = self.registers[addr_reg] as usize;
+
+                // Bounds check
+                if addr >= self.heap.len() {
+                    println!("Error: Heap access out of bounds");
+                    return false;
+                }
+
+                self.registers[dest_reg] = self.heap[addr];
+                self.next8bits(); // padding
+            }
 
             _ => {
                 println!("unrecognized opcode, terminating");
@@ -141,14 +195,15 @@ impl VM {
         }
         true
     }
-    pub fn run_once(&mut self) {
-        self.execute_instruction();
+    pub fn run_once(&mut self) -> bool {
+        self.execute_instruction()
     }
 
     pub fn run(&mut self) {
-        let mut done = false;
-        while !done {
-            done = self.execute_instruction();
+        loop {
+            if !self.execute_instruction() {
+                break;
+            }
         }
     }
 }
@@ -290,5 +345,141 @@ mod tests {
         test_vm.program = vec![9, 0, 1, 0]; // Reset the program for the next EQ test
         test_vm.run_once();
         assert_eq!(test_vm.equal_flag, false);
+    }
+
+    #[test]
+    fn test_alloc_opcode() {
+        let mut test_vm = VM::new();
+        // ALLOC 5 words, store address in register 0
+        test_vm.registers[1] = 5; // Size to allocate
+        test_vm.program = vec![16, 1, 0, 0]; // ALLOC size_reg=1, result_reg=0
+        test_vm.run_once();
+
+        // Address should be 0 (first allocation)
+        assert_eq!(test_vm.registers[0], 0);
+        // Heap should have 5 elements
+        assert_eq!(test_vm.heap.len(), 5);
+        // Heap pointer should be at 5
+        assert_eq!(test_vm.heap_ptr, 5);
+    }
+
+    #[test]
+    fn test_alloc_multiple() {
+        let mut test_vm = VM::new();
+        // First allocation: 3 words
+        test_vm.registers[1] = 3;
+        test_vm.program = vec![16, 1, 0, 0]; // ALLOC size_reg=1, result_reg=0
+        test_vm.run_once();
+        assert_eq!(test_vm.registers[0], 0); // First address at 0
+
+        // Second allocation: 2 words
+        test_vm.pc = 0;
+        test_vm.registers[1] = 2;
+        test_vm.run_once();
+        assert_eq!(test_vm.registers[0], 3); // Second address at 3 (after first allocation)
+        assert_eq!(test_vm.heap.len(), 5); // Total 5 words allocated
+        assert_eq!(test_vm.heap_ptr, 5);
+    }
+
+    #[test]
+    fn test_store_opcode() {
+        let mut test_vm = VM::new();
+        // Allocate 5 words
+        test_vm.registers[1] = 5;
+        test_vm.program = vec![16, 1, 2, 0]; // ALLOC to reg 2
+        test_vm.run_once();
+
+        // Store value 42 at address 0
+        test_vm.pc = 0;
+        test_vm.registers[0] = 0; // Address
+        test_vm.registers[1] = 42; // Value to store
+        test_vm.program = vec![17, 0, 1, 0]; // STORE addr_reg=0, value_reg=1
+        test_vm.run_once();
+
+        assert_eq!(test_vm.heap[0], 42);
+    }
+
+    #[test]
+    fn test_load_mem_opcode() {
+        let mut test_vm = VM::new();
+        // Allocate 5 words
+        test_vm.registers[1] = 5;
+        test_vm.program = vec![16, 1, 2, 0]; // ALLOC to reg 2
+        test_vm.run_once();
+
+        // Store value 99 at address 2
+        test_vm.heap[2] = 99;
+
+        // Load from address 2 into register 3
+        test_vm.pc = 0;
+        test_vm.registers[0] = 2; // Address
+        test_vm.program = vec![18, 0, 3, 0]; // LOADMEM addr_reg=0, dest_reg=3
+        test_vm.run_once();
+
+        assert_eq!(test_vm.registers[3], 99);
+    }
+
+    #[test]
+    fn test_heap_integration() {
+        let mut test_vm = VM::new();
+
+        // Complete workflow:
+        // 1. Load size into register
+        // 2. Allocate memory
+        // 3. Store values
+        // 4. Load values back
+
+        test_vm.program = vec![
+            // LOAD 10 into register 0 (size)
+            1, 0, 0, 10,
+            // ALLOC using register 0, store address in register 1
+            16, 0, 1, 0,
+            // LOAD 42 into register 2 (value to store)
+            1, 2, 0, 42,
+            // LOAD 0 into register 3 (offset)
+            1, 3, 0, 0,
+            // ADD register 1 (base addr) + register 3 (offset) -> register 4 (target addr)
+            2, 1, 3, 4,
+            // STORE value from register 2 at address in register 4
+            17, 4, 2, 0,
+            // LOADMEM from address in register 4 to register 5
+            18, 4, 5, 0,
+            // HLT
+            0, 0, 0, 0,
+        ];
+
+        test_vm.run();
+
+        // Verify allocation happened
+        assert_eq!(test_vm.heap.len(), 10);
+        // Verify the value was stored and loaded correctly
+        assert_eq!(test_vm.registers[5], 42);
+        // Verify the heap contains the value
+        assert_eq!(test_vm.heap[0], 42);
+    }
+
+    #[test]
+    fn test_store_out_of_bounds() {
+        let mut test_vm = VM::new();
+        // Try to store without allocating
+        test_vm.registers[0] = 100; // Invalid address
+        test_vm.registers[1] = 42; // Value
+        test_vm.program = vec![17, 0, 1, 0]; // STORE
+
+        let result = test_vm.run_once();
+        // Should return false (error)
+        assert_eq!(result, false);
+    }
+
+    #[test]
+    fn test_loadmem_out_of_bounds() {
+        let mut test_vm = VM::new();
+        // Try to load without allocating
+        test_vm.registers[0] = 100; // Invalid address
+        test_vm.program = vec![18, 0, 1, 0]; // LOADMEM
+
+        let result = test_vm.run_once();
+        // Should return false (error)
+        assert_eq!(result, false);
     }
 }

@@ -17,9 +17,12 @@ pub enum Opcode {
     NEQ, //NOT EQUAL
     GT,  //GREATER THAN
     LT,  //LESS THAN
-    GTE, //GREATER THAN OR EQUAL
-    LTE, //LESS THAN OR EQUAL
-    JEQ, //JUMP IF EQUAL
+    GTE,     //GREATER THAN OR EQUAL
+    LTE,     //LESS THAN OR EQUAL
+    JEQ,     //JUMP IF EQUAL
+    ALLOC,   //ALLOCATE HEAP MEMORY
+    STORE,   //STORE TO HEAP
+    LOADMEM, //LOAD FROM HEAP
 }
 
 //an instruction itself is 32 bits
@@ -52,6 +55,9 @@ impl From<u8> for Opcode {
             13 => Opcode::GTE,
             14 => Opcode::LTE,
             15 => Opcode::JEQ,
+            16 => Opcode::ALLOC,
+            17 => Opcode::STORE,
+            18 => Opcode::LOADMEM,
             _ => Opcode::IGL,
         }
     }
